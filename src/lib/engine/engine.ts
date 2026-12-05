@@ -1,8 +1,8 @@
 /* Routing engine: snapping, rule-based edge scoring, weighted Dijkstra with
    virtual start/end nodes, alternatives, route analysis and turn-by-turn. */
 import { angDiff, bearing, cardinal, haversine, lerp, makeProjection, pointInPolygon, segProject, type Projection } from './geo';
-import { CURB_STARS, HAZARD_TYPES, HZ_PTS, RULES, SURF_STARS, fmt, hazardStars, starsSlope, starsWidth } from './rules';
-import type { AccessClass, Barrier, EdgeEval, GEdge, GNode, Hazard, HazardGeometry, HazardSpan, Issue, Leg, LngLat, NavIcon, NavState, Network, Place, Plan, Prefs, Route, Seg, Snap } from './types';
+import { CURB_STARS, ETA, HAZARD_TYPES, HZ_PTS, RULES, SURF_STARS, fmt, hazardStars, starsSlope, starsWidth } from './rules';
+import type { AccessClass, Barrier, EdgeEval, EtaParts, GEdge, GNode, Hazard, HazardGeometry, HazardSpan, Issue, Leg, LngLat, NavIcon, NavState, Network, Place, Plan, Prefs, Route, Seg, Snap } from './types';
 
 interface SpanRef { h: Hazard; t0: number; t1: number }
 
@@ -262,18 +262,27 @@ export class Engine {
     for (const sg of segs) { sg.s0 = s; s += sg.len; sg.s1 = s; coords.push(sg.p1); cum.push(s); }
     let knownLen = 0, unkLen = 0, sw = 0, ss = 0, sf = 0, climb = 0, descent = 0, maxGrade = 0, minWidth = 99, time = 0;
     let barriers: Barrier[] = [];
+    const eta: EtaParts = { base: 0, slopes: 0, surface: 0, path: 0, crossings: 0, obstacles: 0 };
+    let walkTime = 0;
     const cumT = [0], seenHz: Record<string, 1> = {}, hazardsOn: { h: Hazard; s: number }[] = [];
     segs.forEach((sg, i) => {
       const e = sg.e, ev = this.evalEdge(e), dir = sg.t1 >= sg.t0 ? 1 : -1, sl = ev.known ? e.slope! * dir : 0;
-      let v = RULES.walkSpeed;
+      /* wheelchair speed on this stretch: base speed slowed by slope, surface and path conditions */
+      let fSlope = 1, fSurf = 1, fPath = 1;
       if (ev.known) {
         knownLen += sg.len; sw += sg.len * ev.width!; ss += sg.len * ev.slope!; sf += sg.len * ev.surface!;
-        if (sl > 2) v *= Math.max(0.45, 1 - 0.07 * (sl - 2)); else if (sl < -6) v *= 0.85;
-        if (e.surface === 'rough') v *= 0.85; else if (e.surface === 'broken') v *= 0.6;
+        if (sl > ETA.uphillFree) fSlope = Math.max(ETA.uphillMin, 1 - ETA.uphillPerPct * (sl - ETA.uphillFree));
+        else if (sl < -ETA.downhillCareful) fSlope = ETA.downhillFactor;
+        fSurf = ETA.surface[e.surface!] ?? 1;
+        if (e.width! < RULES.minWidth) fPath = ETA.narrowFactor;
         minWidth = Math.min(minWidth, e.width!); maxGrade = Math.max(maxGrade, Math.abs(e.slope!));
-      } else { unkLen += sg.len; v *= 0.9; }
+      } else { unkLen += sg.len; fPath = ETA.unknownFactor; }
+      if (e.kind === 'stairs') fPath = ETA.stairsFactor;
       if (sl > 0) climb += (sl / 100) * sg.len; else descent -= (sl / 100) * sg.len;
-      time += sg.len / v; cumT.push(time);
+      const tBase = sg.len / ETA.baseSpeed, tSlope = tBase / fSlope, tSurf = tSlope / fSurf, tAll = tSurf / fPath;
+      eta.base += tBase; eta.slopes += tSlope - tBase; eta.surface += tSurf - tSlope; eta.path += tAll - tSurf;
+      walkTime += sg.len / RULES.walkSpeed;
+      time += tAll; cumT.push(time);
       const mid = (sg.s0 + sg.s1) / 2, ll = lerp(sg.p0, sg.p1, 0.5);
       for (const x of ev.crit) if (x.kind !== 'hazard') barriers.push({ kind: 'critical', code: x.code, label: x.label, where: e.name, s: mid, ll, edgeId: e.id });
       for (const x of ev.warn) if (x.kind !== 'hazard') barriers.push({ kind: 'caution', code: x.code, label: x.label, where: e.name, s: mid, ll, edgeId: e.id });
@@ -287,6 +296,7 @@ export class Engine {
         const tIn = sg.t1 >= sg.t0 ? a : b, tOut = sg.t1 >= sg.t0 ? b : a;
         const hs = sg.s0 + Math.abs(tIn - sg.t0) * e.len, he = sg.s0 + Math.abs(tOut - sg.t0) * e.len;
         hazardsOn.push({ h: r.h, s: hs });
+        const dly = ETA.obstacle[r.h.sev] ?? 0; time += dly; eta.obstacles += dly;
         barriers.push({ kind: r.h.sev === 3 ? 'critical' : 'caution', code: 'hazard', label: HAZARD_TYPES[r.h.type].label, where: e.name, s: hs, sEnd: he > hs + 1 ? he : undefined, ll: this.edgeAt(e, tIn), edgeId: e.id, hazardId: r.h.id, sev: r.h.sev });
       }
       if (i < segs.length - 1 && (sg.t1 === 0 || sg.t1 === 1)) {
@@ -295,7 +305,7 @@ export class Engine {
         if (n.curb === 'missing') barriers.push({ kind: 'critical', code: 'curb', label: 'No curb ramp recorded at this crossing', where: e.name, s: sg.s1, ll: n.ll, edgeId: e.id, nodeId: nid });
         else if (n.curb === 'steep') barriers.push({ kind: 'caution', code: 'curb', label: 'Curb ramp is steeper than 1:12', where: e.name, s: sg.s1, ll: n.ll, edgeId: e.id, nodeId: nid });
         else if (n.curb === 'unknown') barriers.push({ kind: 'unverified', code: 'curb', label: 'Curb ramp not surveyed', where: e.name, s: sg.s1, ll: n.ll, edgeId: e.id, nodeId: nid });
-        if (n.curb) time += 6;
+        if (n.curb) { const c = ETA.crossing[n.curb] ?? 0; time += c; eta.crossings += c; }
       }
     });
     cumT[cumT.length - 1] = time;
@@ -354,7 +364,7 @@ export class Engine {
       if (ad < 20) { lg.turn = 'straight'; lg.verb = `continue straight onto ${lg.name}`; }
       else { lg.turn = side; lg.verb = ad < 60 ? `bear ${side} onto ${lg.name}` : ad < 135 ? `turn ${side} onto ${lg.name}` : `make a sharp ${side} onto ${lg.name}`; }
     });
-    return { segs, coords, cum, length: s, ratings, barriers, criticalCount: critN, cls, knownLen, unknownLen: unkLen, unknownShare, hazardsOn, hazardsNear, time, cumT, climb, descent, minWidth: minWidth === 99 ? null : minWidth, maxGrade, legs };
+    return { segs, coords, cum, length: s, ratings, barriers, criticalCount: critN, cls, knownLen, unknownLen: unkLen, unknownShare, hazardsOn, hazardsNear, time, eta, walkTime, cumT, climb, descent, minWidth: minWidth === 99 ? null : minWidth, maxGrade, legs };
   }
 
   findRoutes(fromLL: LngLat, toLL: LngLat, prefs: Prefs): Plan {

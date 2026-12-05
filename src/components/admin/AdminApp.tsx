@@ -8,6 +8,7 @@ import type { HazardType, LngLat, Severity } from '@/lib/engine/types';
 import { STATUS_LABEL, STATUS_SHORT, agoText, type ReportStatus, type StoredReport } from '@/lib/reports';
 import { useSession } from '@/hooks/useSession';
 import { SignIn } from '../SignIn';
+import BuildingsAdmin from './BuildingsAdmin';
 import { Icon, SevTag } from '../ui';
 
 const MiniMap = dynamic(() => import('./MiniMap'), { ssr: false, loading: () => <div className="minimap" /> });
@@ -29,10 +30,36 @@ export default function AdminApp() {
       </div>
     );
   }
-  return <Dashboard name={session.name} onSignOut={signOut} />;
+  return <AdminTabs name={session.name} onSignOut={signOut} />;
 }
 
-function Dashboard({ name, onSignOut }: { name: string; onSignOut: () => void }) {
+type Tab = 'reports' | 'buildings';
+function AdminTabs({ name, onSignOut }: { name: string; onSignOut: () => void }) {
+  const [tab, setTab] = useState<Tab>('reports');
+  useEffect(() => { if (new URLSearchParams(window.location.search).get('tab') === 'buildings') setTab('buildings'); }, []);
+  const go = (t: Tab) => { setTab(t); window.history.replaceState(null, '', t === 'reports' ? '/admin' : '/admin?tab=buildings'); };
+  const header = <AdminHeader name={name} onSignOut={onSignOut} tab={tab} onTab={go} />;
+  return tab === 'reports' ? <Dashboard header={header} /> : <BuildingsAdmin header={header} />;
+}
+
+export function AdminHeader({ name, onSignOut, tab, onTab }: { name: string; onSignOut: () => void; tab: Tab; onTab: (t: Tab) => void }) {
+  return (
+    <header className="admin-nav">
+      <a className="brand" href="/" aria-label="WheelPath map"><span className="brand-mark"><Icon name="wheel" size={20} /></span><span className="wm-sm">WHEELPATH</span></a>
+      <span className="admin-badge">Admin</span>
+      <nav className="admin-tabs" aria-label="Admin sections">
+        <button className={tab === 'reports' ? 'on' : ''} aria-current={tab === 'reports' ? 'page' : undefined} onClick={() => onTab('reports')}><Icon name="alert" size={18} />Reports</button>
+        <button className={tab === 'buildings' ? 'on' : ''} aria-current={tab === 'buildings' ? 'page' : undefined} onClick={() => onTab('buildings')}><Icon name="building" size={18} />Buildings</button>
+      </nav>
+      <span className="grow" />
+      <a className="btn line sm" href="/"><Icon name="map" size={18} /><span className="hide-sm">Open map</span></a>
+      <span className="avatar" title={name} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+      <button className="icon-btn" aria-label="Sign out" title="Sign out" onClick={onSignOut}><Icon name="logout" size={20} /></button>
+    </header>
+  );
+}
+
+function Dashboard({ header }: { header: React.ReactNode }) {
   const [rows, setRows] = useState<StoredReport[] | null>(null);
   const [storage, setStorage] = useState<string>('');
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -84,14 +111,7 @@ function Dashboard({ name, onSignOut }: { name: string; onSignOut: () => void })
   const showDetail = !!open && (wide || openId);
   return (
     <div className={'admin' + (wide ? ' wide' : '') + (!wide && showDetail ? ' detail-open' : '')}>
-      <header className="admin-nav">
-        <a className="brand" href="/" aria-label="WheelPath map"><span className="brand-mark"><Icon name="wheel" size={20} /></span><span className="wm-sm">WHEELPATH</span></a>
-        <span className="admin-badge">Admin</span>
-        <span className="grow" />
-        <a className="btn line sm" href="/"><Icon name="map" size={18} /><span className="hide-sm">Open map</span></a>
-        <span className="avatar" title={name} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
-        <button className="icon-btn" aria-label="Sign out" title="Sign out" onClick={onSignOut}><Icon name="logout" size={20} /></button>
-      </header>
+      {header}
 
       <main className="admin-main">
         <section className="admin-list" aria-label="Reports">

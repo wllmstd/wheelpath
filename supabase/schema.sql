@@ -37,3 +37,16 @@ on conflict (id) do nothing;
 
 -- Make the Data API see the new table right away.
 notify pgrst, 'reload schema';
+
+-- Building accessibility checklists (entrance, ramp, door, elevator, toilet…), one row per place.
+create table if not exists public.buildings (
+  place_key  text primary key,          -- OpenStreetMap id of the place, e.g. node/12345 ("focus" = the school)
+  place_name text not null,
+  answers    jsonb not null default '{}'::jsonb,
+  notes      text,
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+alter table public.buildings enable row level security;
+grant all on table public.buildings to service_role;
+notify pgrst, 'reload schema';

@@ -4,12 +4,13 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { AREA } from '@/lib/config';
 import { Engine } from '@/lib/engine/engine';
 import { haversine } from '@/lib/engine/geo';
-import { CATS, CLS_LABEL, CURB_LABEL, HAZARD_TYPES, RULES, SEV, SURF_LABEL, fmt } from '@/lib/engine/rules';
-import type { Hazard, HazardType, LngLat, Network, Place, Plan, Prefs, Report, Severity } from '@/lib/engine/types';
+import { CATS, CLS_LABEL, CURB_LABEL, ETA, HAZARD_TYPES, RULES, SEV, SURF_LABEL, fmt } from '@/lib/engine/rules';
+import type { Hazard, HazardType, LngLat, Network, Place, Plan, Prefs, Report, Route, Severity } from '@/lib/engine/types';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { useSession, type Session } from '@/hooks/useSession';
 import { compressPhoto } from '@/lib/client/photo';
 import { STATUS_LABEL, agoText, toHazard, type PublicReport } from '@/lib/reports';
+import { ANSWER_LABEL, ITEMS, VERDICT_LABEL, VERDICT_SHORT, VERDICT_TAG, buildingFor, checkedCount, verdict, type BuildingInfo, type BuildingRecord } from '@/lib/buildings';
 import type { Feature, Layers, MapHandle } from './MapView';
 import { ClsTag, Icon, SevTag, Stars, Tag } from './ui';
 
@@ -118,6 +119,14 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
       setCommunity((prev) => rows.map((row) => { const c = toHazard(row), old = prev.find((x) => x.r.id === c.r.id); return old ? { ...c, r: { ...c.r, comments: old.r.comments } } : c; }));
     }).catch(() => null);
   }, []);
+  /* building accessibility checklists saved by admins (sample answers fill in for a few places) */
+  const [buildings, setBuildings] = useState<Record<string, BuildingRecord>>({});
+  const refreshBuildings = useCallback(() => {
+    fetch('/api/buildings', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+      if (j) setBuildings(Object.fromEntries((j.buildings as BuildingRecord[]).map((b) => [b.place_key, b])));
+    }).catch(() => null);
+  }, []);
+  useEffect(() => { refreshBuildings(); const t = window.setInterval(refreshBuildings, 120_000); return () => window.clearInterval(t); }, [refreshBuildings]);
   const refreshMine = useCallback((ids: string[]) => {
     if (!ids.length) { setMine([]); return; }
     fetch('/api/reports?ids=' + ids.join(','), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => { if (j) setMine(j.reports); }).catch(() => null);
@@ -326,10 +335,11 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
 
   /* ================= render pieces (kept deliberately simple) ================= */
   const [more, setMore] = useState(false);
+  const [bldOpen, setBldOpen] = useState(false);
   const [showAlts, setShowAlts] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
-  useEffect(() => { setMore(false); }, [selected]);
+  useEffect(() => { setMore(false); setBldOpen(false); }, [selected]);
   useEffect(() => { setShowAlts(false); }, [plan]);
 
   const closeBtn = <button className="icon-btn" aria-label="Close" onClick={() => setSelected(null)}><Icon name="close" /></button>;
@@ -345,12 +355,42 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
     limited: ['Not enough data', 'Most of this route has no accessibility data.'],
   } as const;
 
+  /** the building's own accessibility: verdict, then the checklist on request */
+  function buildingBox(b: BuildingInfo | null, compact = false) {
+    const v = b ? verdict(b.answers) : 'unknown';
+    const src = !b ? 'No one has checked this building yet.' : b.source === 'sample' ? 'Sample data, not surveyed yet.' : `Checked by WheelPath ${b.updated_at ? agoText(b.updated_at) : ''}.`;
+    if (compact) return <p className="bld-line"><span className="small">Building:</span> <span className={'tag t-' + VERDICT_TAG[v]}><i />{VERDICT_SHORT[v]}</span></p>;
+    return (
+      <div className={'bld bld-' + v}>
+        <div className="row gap"><span className={'v-ic sm c-' + (v === 'unknown' ? 'limited' : v)}><Icon name="building" size={18} /></span>
+          <div className="grow"><b>{VERDICT_LABEL[v]}</b><small>{src}</small></div></div>
+        {b && checkedCount(b.answers) > 0 && <>
+          <button className="linkbtn" onClick={() => setBldOpen((o) => !o)} aria-expanded={bldOpen}>{bldOpen ? 'Hide building details' : 'Building details'}</button>
+          {bldOpen && <><ul className="bld-items">{ITEMS.map((it) => { const a = b.answers[it.id]; return (
+            <li key={it.id} className={'ans-' + (a || 'none')}><span className="ans-ic" aria-hidden="true">{a === 'yes' ? '✓' : a === 'no' ? '✕' : a === 'partly' ? '~' : a === 'na' ? '–' : '?'}</span>
+              <span className="grow">{it.label}</span><span className="ans-txt">{a ? ANSWER_LABEL[a] : 'Not checked'}</span></li>); })}</ul>
+            {b.notes && <p className="small">{b.notes}</p>}</>}
+        </>}
+      </div>
+    );
+  }
+  const etaRows = (R2: Route) => ([
+    [`Moving at ${(ETA.baseSpeed * 3.6).toFixed(2)} km/h`, R2.eta.base, false],
+    ['Slopes and ramps', R2.eta.slopes, true],
+    ['Rough or broken surface', R2.eta.surface, true],
+    ['Narrow or unsurveyed paths', R2.eta.path, true],
+    ['Street crossings', R2.eta.crossings, true],
+    ['Reported problems on the way', R2.eta.obstacles, true],
+  ] as const).filter(([, v, extra]) => !extra || v >= 1);
+  const fmtT = (sec: number, extra: boolean) => { const m = sec / 60; const t = m < 1 ? 'under 1 min' : Math.round(m) + ' min'; return extra ? '+ ' + t : t; };
+
   function placeCard(pl: Place) {
     const cov = engine.inCoverage(pl.ll), i = pl.info;
     return (
       <div className="card" role="dialog" aria-label={pl.name}>
         <div className="row"><div className="grow"><h2>{pl.name}</h2><p className="meta">{CATS[pl.cat].label}{distFrom(pl.ll) && ' · ' + distFrom(pl.ll)}</p></div>{closeBtn}</div>
         {!cov && <p className="small">This place is outside the mapped area, so the route can’t be fully rated.</p>}
+        {buildingBox(buildingFor(pl, buildings))}
         {needOrigin ? originChoice : <button className="btn big" onClick={() => setDestination(pl)}><Icon name="flag" size={20} /> Go here</button>}
         {(i.address || i.hours || i.phone || i.website || i.wheelchair) && <button className="linkbtn" onClick={() => setMore((m) => !m)} aria-expanded={more}>{more ? 'Less info' : 'More info'}</button>}
         {more && <dl className="kv">
@@ -472,8 +512,9 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
       <div className="sheet">
         <div className={'verdict v-' + R.cls}>
           <span className={'v-ic c-' + R.cls}><Icon name={CLS_ICON[R.cls]} size={22} /></span>
-          <div className="grow"><h2>{title}</h2><p className="v-meta"><b>{fmt.mins(R.time)}</b> · {fmt.dist(R.length)}{R.ratings && <> · <Stars value={R.ratings.avg} size={14} /></>}</p><p className="small">{sub}</p></div>
+          <div className="grow"><h2>{title}</h2><p className="v-meta"><b>{fmt.mins(R.time)}</b> by wheelchair · {fmt.dist(R.length)}{R.ratings && <> · <Stars value={R.ratings.avg} size={14} /></>}</p><p className="small">{sub}</p></div>
         </div>
+        {buildingBox(buildingFor(dest, buildings), true)}
         {!origin ? originChoice : warnStart
           ? <div className="warn-box"><p><b>This route may not be passable in a wheelchair.</b></p><div className="row gap"><button className="btn line grow" onClick={() => setWarnStart(false)}>Go back</button><button className="btn grow" onClick={() => startNav(true)}>Start anyway</button></div></div>
           : <button className="btn big" onClick={() => startNav()}>Start</button>}
@@ -505,6 +546,10 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
           {([['Hazards', R.ratings.hazards], ['Ramps and slopes', R.ratings.ramp], ['Sidewalk width', R.ratings.width], ['Surface', R.ratings.surface]] as const).map(([k, v]) => (
             <div key={k} className="rat"><div className="row"><span className="grow">{k}</span><b>{fmt.n1(v)}</b></div><div className="bar"><i style={{ width: (v / 5) * 100 + '%' }} /></div></div>))}
         </div>}
+        <div className="eta-box"><h3>Travel time by wheelchair: {fmt.mins(R.time)}</h3>
+          <dl className="eta-rows">{etaRows(R).map(([k, v, extra]) => <Fragment key={k}><dt>{k}</dt><dd>{fmtT(v, extra)}</dd></Fragment>)}</dl>
+          <p className="small">About {fmt.mins(R.walkTime)} at a usual walking pace. The estimate starts from {ETA.baseSpeed} m/s ({(ETA.baseSpeed * 3.6).toFixed(2)} km/h), a typical wheelchair speed when the wheelchair type is not known, and adds time for slopes, surfaces, crossings and reported problems.</p></div>
+        {dest && (() => { const b = buildingFor(dest, buildings); return <div className="bld-wrap"><h3>At {dest.name}</h3>{buildingBox(b)}</div>; })()}
         <p className="small">Accessibility data here is simulated for this prototype. Always check conditions on site.</p>
       </div>
     );
@@ -639,6 +684,8 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
     page = (<div className="page prose"><div className="pagehead row gap">{back(() => go('home'))}<h1 className="grow h-sm">About WheelPath</h1></div>
       <p>WheelPath helps wheelchair users find the most accessible route. It checks each path for width, slope, surface, curb ramps and reported problems.</p>
       <h2>Please note</h2><p>This is a research prototype. The streets and places are real (OpenStreetMap). The accessibility information is <b>sample data</b>, not a field survey, so always check conditions on site. Paths with no data are never called accessible.</p>
+      <h2>Travel time</h2><p>Times are for a wheelchair, not walking. They start from {ETA.baseSpeed} m/s ({(ETA.baseSpeed * 3.6).toFixed(2)} km/h), a typical speed when the wheelchair type is not known, and add time for uphill slopes, rough surfaces, narrow paths, street crossings and reported problems. These adjustments are prototype values that the team will calibrate.</p>
+      <h2>Buildings</h2><p>Places can also have a building checklist: step-free entrance, path to the door, door width, ramp, elevator, accessible toilet, parking and a low counter. A building is <b>not accessible</b> if a wheelchair user cannot get in. A few places show <b>sample</b> answers until they are surveyed.</p>
       <h2>Route ratings</h2><ul className="plain"><li><b>Accessible</b>: no barriers found in the data.</li><li><b>Partially accessible</b>: some difficult parts, or parts with no data.</li><li><b>Not accessible</b>: a barrier that may block a wheelchair, such as stairs, a missing curb ramp, a very narrow or steep path, or a blocking problem.</li><li><b>Not enough data</b>: most of the route has no data.</li></ul>
       <p className="small">Area: {net.covRadius} m around {net.areaName}. Map data © OpenStreetMap contributors. Thresholds are prototype defaults to be confirmed against the NCDA 2024 Revised IRR checklist (BP 344).</p></div>);
   }

@@ -5,6 +5,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { BuildingRecord } from '@/lib/buildings';
 import type { ReportStatus, StoredReport } from '@/lib/reports';
 
 export type NewReport = Pick<StoredReport, 'type' | 'sev' | 'title' | 'note' | 'lng' | 'lat' | 'reporter_name' | 'reporter_email'>;
@@ -18,6 +19,12 @@ export interface Store {
   create(r: NewReport, photo?: Photo | null): Promise<StoredReport>;
   update(id: string, patch: ReportPatch): Promise<StoredReport | null>;
   remove(id: string): Promise<boolean>;
+  /** building accessibility checklists, one per place */
+  buildings: {
+    list(): Promise<BuildingRecord[]>;
+    save(b: BuildingRecord): Promise<BuildingRecord>;
+    remove(placeKey: string): Promise<boolean>;
+  };
 }
 
 export class StoreError extends Error { constructor(msg: string, public status = 500) { super(msg); } }
@@ -29,17 +36,25 @@ function supabase(): Store {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY!;
   const auth: Record<string, string> = { apikey: key };
   if (key.startsWith('eyJ')) auth.Authorization = `Bearer ${key}`; // legacy JWT service_role key
-  const rest = async (q: string, init: RequestInit = {}) => {
-    const r = await fetch(`${url}/rest/v1/reports${q}`, { ...init, cache: 'no-store', headers: { ...auth, 'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) } });
+  const call = async <T,>(table: string, q: string, init: RequestInit = {}): Promise<T[]> => {
+    const r = await fetch(`${url}/rest/v1/${table}${q}`, { ...init, cache: 'no-store', headers: { ...auth, 'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) } });
     if (!r.ok) {
       console.error(`[wheelpath] database request failed (${r.status}): ${(await r.text()).slice(0, 300)}`);
       throw new StoreError('The report service is not available right now. Please try again in a moment.', 502);
     }
-    return r.status === 204 ? [] : ((await r.json()) as StoredReport[]);
+    return r.status === 204 ? [] : ((await r.json()) as T[]);
   };
+  const rest = (q: string, init: RequestInit = {}) => call<StoredReport>('reports', q, init);
   const enc = encodeURIComponent;
   return {
     kind: 'supabase',
+    buildings: {
+      list: () => call<BuildingRecord>('buildings', '?select=*&limit=2000'),
+      async save(b) {
+        return (await call<BuildingRecord>('buildings', '?on_conflict=place_key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify(b) }))[0];
+      },
+      async remove(k) { return (await call<BuildingRecord>('buildings', `?place_key=eq.${encodeURIComponent(k)}`, { method: 'DELETE' })).length > 0; },
+    },
     async list(o = {}) {
       let q = '?select=*&order=created_at.desc&limit=1000';
       if (o.status) q += `&status=eq.${o.status}`;
@@ -83,6 +98,7 @@ function supabase(): Store {
 /* ---------------- local folder (development) ---------------- */
 export const LOCAL_DIR = path.resolve(/*turbopackIgnore: true*/ process.env.WHEELPATH_DATA_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), '.wheelpath-data'));
 const FILE = path.join(LOCAL_DIR, 'reports.json');
+const BFILE = path.join(LOCAL_DIR, 'buildings.json');
 export const PHOTO_DIR = path.join(LOCAL_DIR, 'photos');
 let queue: Promise<unknown> = Promise.resolve();
 function local(): Store {
@@ -92,6 +108,22 @@ function local(): Store {
   const locked = <T,>(fn: () => Promise<T>): Promise<T> => { const p = queue.then(fn, fn); queue = p.catch(() => null); return p; };
   return {
     kind: 'local',
+    buildings: {
+      async list() { try { return Object.values(JSON.parse(await fs.readFile(BFILE, 'utf8'))); } catch { return []; } },
+      save: (b) => locked(async () => {
+        let all: Record<string, BuildingRecord> = {};
+        try { all = JSON.parse(await fs.readFile(BFILE, 'utf8')); } catch { /* first save */ }
+        all[b.place_key] = b;
+        await fs.mkdir(LOCAL_DIR, { recursive: true }); await fs.writeFile(BFILE, JSON.stringify(all, null, 1));
+        return b;
+      }),
+      remove: (k) => locked(async () => {
+        let all: Record<string, BuildingRecord> = {};
+        try { all = JSON.parse(await fs.readFile(BFILE, 'utf8')); } catch { return false; }
+        if (!all[k]) return false;
+        delete all[k]; await fs.writeFile(BFILE, JSON.stringify(all, null, 1)); return true;
+      }),
+    },
     async list(o = {}) {
       let rows = await read();
       if (o.status) rows = rows.filter((r) => r.status === o.status);

@@ -9,6 +9,7 @@ export const RULES = {
   runningGrade: 5,
   rampGrade: 8.33,
   critGrade: 10,
+  /** typical walking speed, only used to compare with the wheelchair ETA */
   walkSpeed: 1.2, // m/s
   hazardBuffer: 25, // m
   /** a point hazard is attached to the nearest pathway within this distance (m) */
@@ -20,6 +21,29 @@ export const RULES = {
     grade: [['≤ 2 %', 5], ['2 – 5 % (up to 1:20)', 4], ['5 – 8.33 % (up to 1:12)', 3], ['8.33 – 10 %', 2], ['> 10 %', 1]],
     surface: [['Smooth', 5], ['Fair (minor wear)', 4], ['Rough', 2], ['Broken or uneven', 1]],
   } as Record<string, [string, number][]>,
+} as const;
+
+/* Wheelchair ETA. Base speed 0.67 m/s (2.16 km/h) when the wheelchair type is not specified,
+   from the team's literature review. The condition factors and delays below are PROTOTYPE VALUES:
+   calibrate them with the studies and field timing before relying on them. */
+export const ETA = {
+  /** m/s on a smooth, level, wide path */
+  baseSpeed: 0.67,
+  /** uphill: each % of grade above `uphillFree` slows by `uphillPerPct`, down to `uphillMin` of the base speed */
+  uphillFree: 2, uphillPerPct: 0.06, uphillMin: 0.35,
+  /** downhill steeper than this % is taken slowly and carefully */
+  downhillCareful: 5, downhillFactor: 0.8,
+  surface: { smooth: 1, fair: 0.92, rough: 0.75, broken: 0.5 } as Record<Surface, number>,
+  /** narrower than RULES.minWidth: more manoeuvring */
+  narrowFactor: 0.85,
+  /** no data on the stretch: assume a little slower */
+  unknownFactor: 0.9,
+  /** stairs can only be passed with help (carried or lifted) */
+  stairsFactor: 0.1,
+  /** seconds added at each street crossing, by curb ramp state */
+  crossing: { ok: 5, steep: 15, missing: 40, unknown: 10 } as Record<string, number>,
+  /** seconds added for each reported obstacle on the route, by severity */
+  obstacle: { 1: 10, 2: 30, 3: 60 } as Record<Severity, number>,
 } as const;
 
 export const HZ_PTS: Record<Severity, number> = { 1: 0.5, 2: 1.0, 3: 3.0 };

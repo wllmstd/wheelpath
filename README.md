@@ -59,6 +59,25 @@ Refresh the snapshot with `npm run fetch-streets` (retries with back-off when th
 - **Admin dashboard**: `/admin`. Admins can approve, reject (with an optional reason), mark as fixed, hide from the map, edit (problem, severity, notes, and the location by dragging the pin) or delete a report. It works on phones and on wide screens.
 - Photos are resized in the browser (longest side 1600 px, JPEG) before upload, then checked on the server (JPEG, PNG or WebP, 6 MB at most).
 
+## Wheelchair travel time (ETA)
+
+Times are for a wheelchair, not walking (`ETA` in `src/lib/engine/rules.ts`):
+
+- Base speed **0.67 m/s** (about 2.4 km/h) when the wheelchair type is not specified, from the team's literature review.
+- Slower on uphill slopes (6 % slower per % of grade above 2 %, never below 35 % of the base speed), on steep downhills (80 %), on rough (75 %) or broken (50 %) surfaces, on paths narrower than 1.20 m (85 %) and on stretches with no data (90 %). Stairs count as 10 % (help needed).
+- Extra seconds at each street crossing (5 with a good curb ramp, 15 steep, 40 missing, 10 not surveyed) and for each reported problem on the route (10 / 30 / 60 s by severity).
+- "What's on the way" shows where the time goes and the walking-pace time for comparison.
+
+The factors are **prototype values**: calibrate them with the studies and field timing.
+
+## Building accessibility
+
+Each place can have a checklist: step-free entrance, clear path from the gate, door at least 0.80 m, ramp no steeper than 1:12 with handrails, elevator or ground-floor services, accessible toilet, accessible parking, low counter. Answers: Yes / Partly / No / N/A / not checked. If a key item (entrance, path, door) is "No", the building is **not accessible**; if all checked items are Yes or N/A it is **accessible**; otherwise **partly accessible**.
+
+- Admins fill checklists in `/admin` → **Buildings**. Users see the result on the place card and on the route card for the destination.
+- Four places carry **sample** answers (`SAMPLE_BUILDINGS` in `src/lib/buildings.ts`) until a checklist is saved for them.
+- Stored in the Supabase `buildings` table (see `supabase/schema.sql`), keyed by the place's OpenStreetMap id.
+
 ### Storage: Supabase
 
 1. Create a free project at supabase.com.
@@ -69,7 +88,7 @@ Refresh the snapshot with `npm run fetch-streets` (retries with back-off when th
 
 Without Supabase settings, `npm run dev` keeps reports in a local `.wheelpath-data/` folder (ignored by git), so you can try everything offline. On Vercel the app refuses to save reports until Supabase is configured, because Vercel's disk is not permanent.
 
-API: `GET /api/reports` (approved only) · `GET /api/reports?ids=…` (your own, any status) · `POST /api/reports` (multipart) · `GET /api/admin/reports` · `PATCH|DELETE /api/admin/reports/:id` · `POST /api/auth/login|logout` · `GET /api/auth/me`.
+API: `GET /api/buildings` · `PUT|DELETE /api/admin/buildings/:key` (key like `node:123`) · `GET /api/reports` (approved only) · `GET /api/reports?ids=…` (your own, any status) · `POST /api/reports` (multipart) · `GET /api/admin/reports` · `PATCH|DELETE /api/admin/reports/:id` · `POST /api/auth/login|logout` · `GET /api/auth/me`.
 
 ## Deploy
 

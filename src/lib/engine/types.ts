@@ -207,7 +207,12 @@ export interface Route {
   unknownShare: number;
   hazardsOn: { h: Hazard; s: number }[];
   hazardsNear: { h: Hazard; d: number }[];
+  /** wheelchair travel time in seconds (see ETA in rules.ts) */
   time: number;
+  /** where the time goes: travel at the base speed, plus extra time for each condition */
+  eta: EtaParts;
+  /** the same route at typical walking speed, for comparison */
+  walkTime: number;
   cumT: number[];
   climb: number;
   descent: number;
@@ -215,6 +220,8 @@ export interface Route {
   maxGrade: number;
   legs: Leg[];
 }
+
+export interface EtaParts { base: number; slopes: number; surface: number; path: number; crossings: number; obstacles: number }
 
 export interface Plan { routes: Route[]; from: Snap; to: Snap; explored: number; ms: number; prefs: Prefs }
 
