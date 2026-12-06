@@ -27,11 +27,14 @@ export default function BuildingsAdmin({ header }: { header: ReactNode }) {
 
   const load = useCallback(async () => {
     setErr(null);
-    try {
-      const [n, b] = await Promise.all([fetch('/api/streets').then((r) => r.json()), fetch('/api/buildings', { cache: 'no-store' }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Buildings did not load.'); return j; })]);
-      if (!n.places) throw new Error(n.error || 'Places did not load.');
-      setPlaces(n.places); setSaved(Object.fromEntries((b.buildings as BuildingRecord[]).map((x) => [x.place_key, x])));
-    } catch (e) { setErr((e as Error).message); }
+    /* places come from the map data; saved checklists from the database. Show the places even if the database fails. */
+    const [n, b] = await Promise.all([
+      fetch('/api/streets').then((r) => r.json()).catch(() => ({})),
+      fetch('/api/buildings', { cache: 'no-store' }).then(async (r) => ({ ok: r.ok, j: await r.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} })),
+    ]);
+    if (n.places) setPlaces(n.places); else setErr('The list of places did not load. Check your connection and try again.');
+    if (b.ok) setSaved(Object.fromEntries((b.j.buildings as BuildingRecord[]).map((x) => [x.place_key, x])));
+    else if (n.places) setErr('Saved checklists could not be loaded, so you cannot save changes yet. If this keeps happening, the buildings table may be missing in the database.');
   }, []);
   useEffect(() => { load(); }, [load]);
 

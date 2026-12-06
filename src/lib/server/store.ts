@@ -40,7 +40,7 @@ function supabase(): Store {
     const r = await fetch(`${url}/rest/v1/${table}${q}`, { ...init, cache: 'no-store', headers: { ...auth, 'Content-Type': 'application/json', Prefer: 'return=representation', ...(init.headers || {}) } });
     if (!r.ok) {
       console.error(`[wheelpath] database request failed (${r.status}): ${(await r.text()).slice(0, 300)}`);
-      throw new StoreError('The report service is not available right now. Please try again in a moment.', 502);
+      throw new StoreError('The WheelPath database is not available right now. Please try again in a moment.', 502);
     }
     return r.status === 204 ? [] : ((await r.json()) as T[]);
   };

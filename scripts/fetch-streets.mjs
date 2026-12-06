@@ -2,7 +2,8 @@
 // Usage: npm run fetch-streets
 import { writeFile, mkdir } from 'node:fs/promises';
 
-const LAT = 14.69198, LNG = 120.96665, R = 750;
+// keep R in step with AREA.roadRadius in src/lib/config.ts
+const LAT = 14.69198, LNG = 120.96665, R = Number(process.env.WHEELPATH_RADIUS || 1500);
 const UA = process.env.OVERPASS_USER_AGENT || 'WheelPath/0.1 (accessibility research prototype, Valenzuela City)';
 const ll = `${LAT},${LNG}`;
 const hw = '^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|steps|track|primary_link|secondary_link|tertiary_link|trunk_link)$';

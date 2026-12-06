@@ -5,9 +5,9 @@ export const AREA = {
   lng: 120.96665,
   lat: 14.69198,
   /** OpenStreetMap streets are loaded within this radius (m) */
-  roadRadius: 750,
+  roadRadius: 1500,
   /** simulated accessibility values exist inside this radius (m) */
-  dataRadius: 500,
+  dataRadius: 1500,
 } as const;
 
 export const MAP_STYLE_URL = process.env.NEXT_PUBLIC_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/liberty';

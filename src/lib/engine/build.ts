@@ -139,11 +139,14 @@ export function buildNetwork(osm: OsmJson, o: BuildOptions): Network {
   for (const e of edges) { edgeById[e.id] = e; kept[e.a] = nodes[e.a]; kept[e.b] = nodes[e.b]; nodes[e.a].deg++; nodes[e.b].deg++; }
   nodes = kept;
 
+  const FAR_BLOCK = 0.3;
   /* 4. SIMULATED accessibility attributes (deterministic per OSM way and 80 m chunk) */
   const coverage: LngLat[] = [];
   for (let k = 0; k <= 48; k++) { const ang = (k / 48) * Math.PI * 2; coverage.push(P.fromLocal(Math.cos(ang) * COV_R, Math.sin(ang) * COV_R)); }
   for (const e of edges) {
-    const inCov = Math.hypot(e.mx, e.my) <= COV_R, w = e.way % 1000003, c = e.chunk;
+    const dist = Math.hypot(e.mx, e.my), inCov = dist <= COV_R, w = e.way % 1000003, c = e.chunk;
+    /* beyond the first 500 m, blocking problems are rarer, so long sample routes are not always blocked */
+    const k = dist > 500 ? FAR_BLOCK : 1;
     e.surveyed = inCov;
     if (inCov) e.source = 'simulated';
     if (e.kind === 'stairs') { if (inCov) { e.width = 1.8; e.slope = 14; e.surface = 'fair'; } }
@@ -151,22 +154,23 @@ export function buildNetwork(osm: OsmJson, o: BuildOptions): Network {
       if (hash(w, c, 7) < 0.045) { e.surveyed = false; e.gap = true; delete e.source; continue; }
       const r = WIDTH[e.hw] || [1.0, 1.6];
       let wd = r[0] + (r[1] - r[0]) * hash(w, c, 1);
-      if (hash(w, c, 2) < 0.09) wd -= 0.32;
+      if (hash(w, c, 2) < 0.09 * k) wd -= 0.32;
       e.width = Math.max(0.6, Math.round(wd * 20) / 20);
       let s = (hash(w, c, 3) * 2 - 1) * 2.2;
       const sp = hash(w, c, 4);
       if (sp < 0.09) s = (hash(w, c, 5) < 0.5 ? -1 : 1) * (4 + hash(w, c, 6) * 2.8);
-      else if (sp < 0.115) s = (hash(w, c, 5) < 0.5 ? -1 : 1) * (8.6 + hash(w, c, 6) * 2.4);
+      else if (sp < 0.09 + 0.025 * k) s = (hash(w, c, 5) < 0.5 ? -1 : 1) * (8.6 + hash(w, c, 6) * 2.4);
       e.slope = Math.round(s * 10) / 10;
       const sf = hash(w, c, 8);
-      e.surface = (sf < 0.38 ? 'smooth' : sf < 0.80 ? 'fair' : sf < 0.965 ? 'rough' : 'broken') as Surface;
+      e.surface = (sf < 0.38 ? 'smooth' : sf < 0.80 ? 'fair' : sf < 1 - 0.035 * k ? 'rough' : 'broken') as Surface;
     }
   }
   const junctions = Object.values(nodes).filter((n) => n.deg >= 3);
   for (const n of junctions) {
     if (Math.hypot(n.x, n.y) > COV_R) { n.curb = 'unknown'; continue; }
     const u = hash(Math.round(n.x * 10), Math.round(n.y * 10), 11);
-    n.curb = u < 0.80 ? 'ok' : u < 0.89 ? 'steep' : u < 0.92 ? 'missing' : 'unknown';
+    const kj = Math.hypot(n.x, n.y) > 500 ? FAR_BLOCK : 1;
+    n.curb = u < 0.80 ? 'ok' : u < 0.89 ? 'steep' : u < 0.89 + 0.03 * kj ? 'missing' : 'unknown';
   }
   const nearJ = junctions.filter((n) => { const d = Math.hypot(n.x, n.y); return d > 70 && d < 320; }).sort((a, b) => a.x * a.x + a.y * a.y - (b.x * b.x + b.y * b.y));
   /* one deliberate blockage and one steep ramp near the focus point, so the demo always shows them */
@@ -225,7 +229,7 @@ export function buildNetwork(osm: OsmJson, o: BuildOptions): Network {
   cand.sort((a, b) => a.d - b.d);
   const seen: Record<string, 1> = {};
   for (const c of cand) {
-    if (places.length >= 40 || seen[c.name.toLowerCase()]) continue;
+    if (places.length >= 300 || seen[c.name.toLowerCase()]) continue;
     seen[c.name.toLowerCase()] = 1;
     places.push({ id: 'p' + (places.length + 1), name: c.name, cat: c.cat, ll: c.ll, info: c.info });
   }

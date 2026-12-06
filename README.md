@@ -10,10 +10,10 @@ Accessibility-first pedestrian navigation for wheelchair users. Research prototy
 | Base map tiles (OpenFreeMap, from OpenStreetMap data) | The 9 hazard reports and their comments |
 | Your phone's location, if you turn it on | The demo starting position |
 
-Simulated values exist only inside a 500 m circle around the school, and are generated deterministically from OpenStreetMap way IDs, so everyone sees the same values. Stretches with no data are never rated accessible. **This is not a field survey.** The scoring thresholds are prototype defaults and must be confirmed against the NCDA 2024 Revised IRR checklist (BP 344).
+Streets and places are loaded within 1.5 km of the school (`AREA.roadRadius` in `src/lib/config.ts`; refresh the data with `npm run fetch-streets`). Simulated values cover the same 1.5 km circle (blocking problems are rarer beyond the first 500 m) and are generated deterministically from OpenStreetMap way IDs, so everyone sees the same values. Stretches with no data are never rated accessible. **This is not a field survey.** The scoring thresholds are prototype defaults and must be confirmed against the NCDA 2024 Revised IRR checklist (BP 344).
 
 ## Run it
- 
+
 Requires Node.js 20.9 or newer.
 
 ```bash
