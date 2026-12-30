@@ -7,7 +7,7 @@ Accessibility-first pedestrian navigation for wheelchair users. Research prototy
 | Real | Simulated (labelled in the app) |
 |---|---|
 | Street and path geometry, street names, places (OpenStreetMap) | Sidewalk widths, slopes, surfaces, curb ramps |
-| Base map tiles (OpenFreeMap, from OpenStreetMap data) | The 9 hazard reports and their comments |
+| Base map tiles (OpenFreeMap, from OpenStreetMap data), and any pathway measurements your team records | The 9 hazard reports and their comments |
 | Your phone's location, if you turn it on | The demo starting position |
 
 Streets and places are loaded within 1.5 km of the school (`AREA.roadRadius` in `src/lib/config.ts`; refresh the data with `npm run fetch-streets`). Simulated values cover the same 1.5 km circle (blocking problems are rarer beyond the first 500 m) and are generated deterministically from OpenStreetMap way IDs, so everyone sees the same values. Stretches with no data are never rated accessible. **This is not a field survey.** The scoring thresholds are prototype defaults and must be confirmed against the NCDA 2024 Revised IRR checklist (BP 344).
@@ -90,6 +90,37 @@ Without Supabase settings, `npm run dev` keeps reports in a local `.wheelpath-da
 
 API: `GET /api/buildings` · `PUT|DELETE /api/admin/buildings/:key` (key like `node:123`) · `GET /api/reports` (approved only) · `GET /api/reports?ids=…` (your own, any status) · `POST /api/reports` (multipart) · `GET /api/admin/reports` · `PATCH|DELETE /api/admin/reports/:id` · `POST /api/auth/login|logout` · `GET /api/auth/me`.
 
+## Email notice for reports (Resend)
+
+Every report a user sends is also emailed to **adminnwheelpath@gmail.com** with the category, severity, description, nearest street, coordinates with a map link, the account that sent it, the time (Philippine time), the photo link and a link to `/admin`. The email is sent after the app has answered, so a mail problem never loses or delays a report; failures are written to the server log.
+
+1. Sign up at [resend.com](https://resend.com) **with adminnwheelpath@gmail.com**. Without a verified domain, Resend delivers only to the account's own address, from `onboarding@resend.dev`. To send elsewhere, verify a domain and set `REPORT_EMAIL_FROM` and `REPORT_NOTIFY_TO`.
+2. Create an API key ("Sending access").
+3. Add `RESEND_API_KEY` in Vercel → Project → Settings → Environment Variables (mark it Sensitive), or in `.env.local`. Redeploy.
+4. Send a test report and check the inbox (and spam). Resend → Emails shows what was sent.
+
+The free tier allows 100 emails a day and 3,000 a month (checked December 2026).
+
+## Pathway information and BP 344 assessment
+
+Admins record surveyed pathways in `/admin` → **Pathways**: draw the path on the map, pick its type (sidewalk or walkway, ramp, curb ramp, dropped sidewalk, crossing, stairs) and type in what was measured. Users see them on the map (measured ones edged in purple, unmeasured ones as a thin purple dotted line; Settings → Map can hide them), with a score, what is not met, why, and what would fix it.
+
+**Set up:** run [`supabase/pathways.sql`](supabase/pathways.sql) once in the Supabase SQL Editor. It creates the `pathways` table and a starting list of named street stretches within 300 m of the school. Only their **locations** come from OpenStreetMap. No measurements are included, so each shows *Insufficient data* until surveyed. Running it again does not overwrite edits. `node scripts/make-pathway-sql.mjs` regenerates it (`INVENTORY_RADIUS` changes the 300 m).
+
+**How results are decided** (`src/lib/bp344/`):
+
+- Each pathway type has its own criteria. An unrecorded value is never a pass.
+- *Does not meet*: a key criterion fails. *Partly meets*: only other criteria fail. *Insufficient data*: nothing failed but something is not recorded. *Meets*: every applicable criterion passes.
+- Score (0–100): passed ÷ checked, key criteria counting double. Always read it with "x of y criteria checked".
+
+**Effect on routing:** a street stretch uses surveyed values only when a walkway record has width, gradient and surface all filled in; measured and sample values are never mixed on one stretch. A surveyed curb ramp or dropped sidewalk updates the curb state of the nearest junction. Other record types are shown but do not change routes.
+
+**Updating rules:** edit `src/lib/bp344/criteria.ts` (limits and text) and `fields.ts` (what can be recorded), then raise `RULES_VERSION`.
+
+**Please verify:** the figures were taken from the [NCDA page for the 2024 Revised IRR](https://ncda.gov.ph/revised-2024-rules-and-regulations-implementing-batas-pambansa-344/). The Official Gazette PDF is a scan and was not checked line by line. The grouping of criteria into key and other, and the score, are WheelPath's own choices, not part of BP 344. This is not an official compliance certificate.
+
+API: `GET /api/pathways` · `GET|POST /api/admin/pathways` · `PUT|DELETE /api/admin/pathways/:id`.
+
 ## Deploy
 
 - **Vercel**: import the GitHub repo and add the Supabase and `SESSION_SECRET` environment variables (see above).
@@ -112,6 +143,8 @@ src/components/MapView.tsx     MapLibre map: GeoJSON layers for pathways, hazard
 src/components/WheelPathApp.tsx screens: map, search, route, navigation, arrival, reports, report form, preferences, sign-in, about; top navbar on wide screens
 src/components/admin/          admin dashboard (/admin) and its small location map
 src/lib/reports.ts             report statuses and how an approved report becomes a map hazard
+src/lib/bp344/                 BP 344 criteria, assessment, measurement fields, routing overlay
+src/lib/server/email.ts        report email through Resend
 src/lib/server/store.ts        report storage: Supabase (REST + Storage) or a local folder in development
 src/lib/server/session.ts      prototype sign-in (signed cookie; admin@wheelpath.com is the admin)
 src/app/api/reports, admin/, auth/  the report, admin and sign-in API

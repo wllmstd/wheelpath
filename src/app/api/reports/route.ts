@@ -1,8 +1,9 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { AREA } from '@/lib/config';
 import { haversine } from '@/lib/engine/geo';
 import { HAZARD_TYPES } from '@/lib/engine/rules';
 import { isHazardType, isSeverity, toPublic } from '@/lib/reports';
+import { notifyReport } from '@/lib/server/email';
 import { getSession } from '@/lib/server/session';
 import { errorResponse, getStore, type Photo } from '@/lib/server/store';
 
@@ -51,6 +52,8 @@ export async function POST(req: Request) {
       photo = { data, ext, contentType: ext === 'jpg' ? 'image/jpeg' : 'image/' + ext };
     }
     const row = await getStore().create({ type, sev, title: HAZARD_TYPES[type].label, note: note || null, lng, lat, reporter_name: s.name, reporter_email: s.email }, photo);
+    // sent after the reply, so the person never waits for (or fails because of) the email
+    after(() => notifyReport(row, new URL(req.url).origin));
     return NextResponse.json({ report: toPublic(row) }, { status: 201 });
   } catch (e) { return errorResponse(e); }
 }

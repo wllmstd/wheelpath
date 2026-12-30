@@ -482,3 +482,31 @@ a.btn { text-decoration: none; }
 .bld-ic { flex: none; }
 .admin-detail .form { gap: 16px; }
 @media (max-width: 599px) { .admin-nav .wm-sm, .admin-nav .admin-badge { display: none; } .admin-tabs { margin-left: 0; } }
+
+/* admin: pathways and BP 344 assessment */
+.path-ic { background: var(--pale); color: var(--teal); font-size: 15px; }
+.m-input { min-height: 44px; }
+.m-num { display: flex; align-items: center; gap: 8px; }
+.m-num em { flex: none; width: 30px; font-style: normal; color: var(--muted); font-size: 13.5px; }
+@media (min-width: 900px) { .check-row > .m-input, .check-row > .m-num { width: 210px; flex: none; } }
+.score { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: #fff; font-weight: 800; font-size: 17px; color: var(--navy); }
+.crit-h { margin: 4px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.crits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.crit { display: flex; gap: 10px; align-items: flex-start; }
+.crit b { display: block; font-size: 14.5px; } .crit small { display: block; color: var(--muted); font-size: 13px; }
+.crit small.fix { color: var(--navy); font-weight: 700; margin-top: 2px; }
+.crit .ans-ic { margin-top: 1px; }
+.crit .ans-ic { color: #fff; } .crit-pass .ans-ic { background: var(--good); } .crit-fail .ans-ic { background: var(--bad); }
+.ways button .tag { flex: none; }
+
+/* a long assessment scrolls inside its card instead of leaving the screen */
+.bottom .card { max-height: calc(100dvh - 190px); overflow-y: auto; }
+.bottom .card > * { flex-shrink: 0; }
+/* three admin sections on a phone */
+@media (max-width: 599px) {
+  .admin-nav .brand { display: none; }
+  .admin-nav { gap: 6px; padding: 0 10px; }
+  .admin-tabs { min-width: 0; gap: 2px; overflow-x: auto; }
+  .admin-tabs a, .admin-tabs button { flex: none; padding: 0 9px; font-size: 13.5px; }
+  .admin-tabs svg { display: none; }
+}

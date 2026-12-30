@@ -5,6 +5,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { PathwayInput } from '@/lib/bp344/record';
+import type { PathwayRecord } from '@/lib/bp344/types';
 import type { BuildingRecord } from '@/lib/buildings';
 import type { ReportStatus, StoredReport } from '@/lib/reports';
 
@@ -24,6 +26,13 @@ export interface Store {
     list(): Promise<BuildingRecord[]>;
     save(b: BuildingRecord): Promise<BuildingRecord>;
     remove(placeKey: string): Promise<boolean>;
+  };
+  /** surveyed pedestrian pathway information */
+  pathways: {
+    list(): Promise<PathwayRecord[]>;
+    create(p: PathwayInput, by: string): Promise<PathwayRecord>;
+    update(id: string, p: PathwayInput, by: string): Promise<PathwayRecord | null>;
+    remove(id: string): Promise<boolean>;
   };
 }
 
@@ -46,8 +55,15 @@ function supabase(): Store {
   };
   const rest = (q: string, init: RequestInit = {}) => call<StoredReport>('reports', q, init);
   const enc = encodeURIComponent;
+  const stamp = (by: string) => ({ updated_at: new Date().toISOString(), updated_by: by });
   return {
     kind: 'supabase',
+    pathways: {
+      list: () => call<PathwayRecord>('pathways', '?select=*&order=name.asc&limit=1000'),
+      async create(p, by) { return (await call<PathwayRecord>('pathways', '', { method: 'POST', body: JSON.stringify({ ...p, ...stamp(by) }) }))[0]; },
+      async update(id, p, by) { return (await call<PathwayRecord>('pathways', `?id=eq.${enc(id)}`, { method: 'PATCH', body: JSON.stringify({ ...p, ...stamp(by) }) }))[0] || null; },
+      async remove(id) { return (await call<PathwayRecord>('pathways', `?id=eq.${enc(id)}`, { method: 'DELETE' })).length > 0; },
+    },
     buildings: {
       list: () => call<BuildingRecord>('buildings', '?select=*&limit=2000'),
       async save(b) {
@@ -99,6 +115,7 @@ function supabase(): Store {
 export const LOCAL_DIR = path.resolve(/*turbopackIgnore: true*/ process.env.WHEELPATH_DATA_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), '.wheelpath-data'));
 const FILE = path.join(LOCAL_DIR, 'reports.json');
 const BFILE = path.join(LOCAL_DIR, 'buildings.json');
+const WFILE = path.join(LOCAL_DIR, 'pathways.json');
 export const PHOTO_DIR = path.join(LOCAL_DIR, 'photos');
 let queue: Promise<unknown> = Promise.resolve();
 function local(): Store {
@@ -106,8 +123,30 @@ function local(): Store {
   const write = async (rows: StoredReport[]) => { await fs.mkdir(LOCAL_DIR, { recursive: true }); await fs.writeFile(FILE + '.tmp', JSON.stringify(rows, null, 1)); await fs.rename(FILE + '.tmp', FILE); };
   /** one change at a time so two requests never overwrite each other */
   const locked = <T,>(fn: () => Promise<T>): Promise<T> => { const p = queue.then(fn, fn); queue = p.catch(() => null); return p; };
+  const readP = async (): Promise<PathwayRecord[]> => { try { return JSON.parse(await fs.readFile(WFILE, 'utf8')); } catch { return []; } };
+  const writeP = async (rows: PathwayRecord[]) => { await fs.mkdir(LOCAL_DIR, { recursive: true }); await fs.writeFile(WFILE, JSON.stringify(rows, null, 1)); };
   return {
     kind: 'local',
+    pathways: {
+      list: async () => (await readP()).sort((a, b) => a.name.localeCompare(b.name)),
+      create: (p, by) => locked(async () => {
+        const row: PathwayRecord = { id: randomUUID(), ...p, updated_at: new Date().toISOString(), updated_by: by };
+        await writeP([...(await readP()), row]);
+        return row;
+      }),
+      update: (id, p, by) => locked(async () => {
+        const rows = await readP(), i = rows.findIndex((r) => r.id === id);
+        if (i < 0) return null;
+        rows[i] = { id, ...p, updated_at: new Date().toISOString(), updated_by: by };
+        await writeP(rows);
+        return rows[i];
+      }),
+      remove: (id) => locked(async () => {
+        const rows = await readP(), next = rows.filter((r) => r.id !== id);
+        if (next.length === rows.length) return false;
+        await writeP(next); return true;
+      }),
+    },
     buildings: {
       async list() { try { return Object.values(JSON.parse(await fs.readFile(BFILE, 'utf8'))); } catch { return []; } },
       save: (b) => locked(async () => {

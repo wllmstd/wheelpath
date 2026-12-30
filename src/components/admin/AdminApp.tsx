@@ -9,6 +9,7 @@ import { STATUS_LABEL, STATUS_SHORT, agoText, type ReportStatus, type StoredRepo
 import { useSession } from '@/hooks/useSession';
 import { SignIn } from '../SignIn';
 import BuildingsAdmin from './BuildingsAdmin';
+import PathwaysAdmin from './PathwaysAdmin';
 import { Icon, SevTag } from '../ui';
 
 const MiniMap = dynamic(() => import('./MiniMap'), { ssr: false, loading: () => <div className="minimap" /> });
@@ -33,12 +34,13 @@ export default function AdminApp() {
   return <AdminTabs name={session.name} onSignOut={signOut} />;
 }
 
-type Tab = 'reports' | 'buildings';
+type Tab = 'reports' | 'buildings' | 'pathways';
 function AdminTabs({ name, onSignOut }: { name: string; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('reports');
-  useEffect(() => { if (new URLSearchParams(window.location.search).get('tab') === 'buildings') setTab('buildings'); }, []);
-  const go = (t: Tab) => { setTab(t); window.history.replaceState(null, '', t === 'reports' ? '/admin' : '/admin?tab=buildings'); };
+  useEffect(() => { const t = new URLSearchParams(window.location.search).get('tab'); if (t === 'buildings' || t === 'pathways') setTab(t); }, []);
+  const go = (t: Tab) => { setTab(t); window.history.replaceState(null, '', t === 'reports' ? '/admin' : '/admin?tab=' + t); };
   const header = <AdminHeader name={name} onSignOut={onSignOut} tab={tab} onTab={go} />;
+  if (tab === 'pathways') return <PathwaysAdmin header={header} />;
   return tab === 'reports' ? <Dashboard header={header} /> : <BuildingsAdmin header={header} />;
 }
 
@@ -50,6 +52,7 @@ export function AdminHeader({ name, onSignOut, tab, onTab }: { name: string; onS
       <nav className="admin-tabs" aria-label="Admin sections">
         <button className={tab === 'reports' ? 'on' : ''} aria-current={tab === 'reports' ? 'page' : undefined} onClick={() => onTab('reports')}><Icon name="alert" size={18} />Reports</button>
         <button className={tab === 'buildings' ? 'on' : ''} aria-current={tab === 'buildings' ? 'page' : undefined} onClick={() => onTab('buildings')}><Icon name="building" size={18} />Buildings</button>
+        <button className={tab === 'pathways' ? 'on' : ''} aria-current={tab === 'pathways' ? 'page' : undefined} onClick={() => onTab('pathways')}><Icon name="map" size={18} />Pathways</button>
       </nav>
       <span className="grow" />
       <a className="btn line sm" href="/"><Icon name="map" size={18} /><span className="hide-sm">Open map</span></a>

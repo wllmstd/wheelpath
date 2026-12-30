@@ -11,6 +11,7 @@ import { circle } from '@/lib/engine/geo';
 import { CATS, RULES } from '@/lib/engine/rules';
 import type { EdgeEval, Hazard, LngLat, Place, Route } from '@/lib/engine/types';
 
+const COL_GOOD = '#2E9E63', COL_FAIR = '#F2A900', COL_BAD = '#E0312F', COL_UNKNOWN = '#7D8791';
 export const COL = { teal: '#1C747C', navy: '#2C344C', good: '#2E9E63', fair: '#F2A900', poor: '#F27A1A', bad: '#E0312F', unknown: '#7D8791', gps: '#2563EB' };
 const SEV_COL: Record<number, string> = { 1: '#F5D547', 2: '#F2A900', 3: '#FC3434' };
 export function accessColor(ev: EdgeEval) {
@@ -19,8 +20,11 @@ export function accessColor(ev: EdgeEval) {
   const a = ev.avg!; return a >= 4 ? COL.good : a >= 3 ? COL.fair : a >= 2 ? COL.poor : COL.bad;
 }
 
-export interface Layers { access: boolean; hazards: boolean; curbs: boolean; places: boolean; coverage: boolean; buffers: boolean }
-export type Feature = { type: 'place' | 'edge' | 'hazard' | 'node'; id: string } | null;
+export interface Layers { access: boolean; hazards: boolean; curbs: boolean; places: boolean; coverage: boolean; buffers: boolean; survey: boolean }
+export type Feature = { type: 'place' | 'edge' | 'hazard' | 'node' | 'pathway'; id: string } | null;
+/** a surveyed pathway as drawn on the map */
+export interface SurveyShape { id: string; line: LngLat[]; status: 'compliant' | 'partial' | 'noncompliant' | 'insufficient'; /** nothing measured yet: drawn faintly */ empty: boolean }
+const SURVEY_COL = { compliant: COL_GOOD, partial: COL_FAIR, noncompliant: COL_BAD, insufficient: COL_UNKNOWN };
 export interface MapHandle {
   fit(lls: LngLat[], maxZoom?: number): void;
   flyTo(ll: LngLat, zoom?: number): void;
@@ -48,6 +52,7 @@ interface Props {
   sel: number;
   doneS: number | null;
   selected: Feature;
+  survey: SurveyShape[];
   onSelect(f: Feature): void;
   onMapClick?(ll: LngLat): void;
   onUserMove?(): void;
@@ -125,13 +130,18 @@ export default function MapView(p: Props) {
       m.on('load', () => {
         addIcons(m);
         const before = m.getStyle().layers?.find((l) => l.type === 'symbol')?.id;
-        for (const id of ['wp-cov', 'wp-edges', 'wp-buffers', 'wp-routes', 'wp-done', 'wp-curbs', 'wp-acc', 'wp-snap', 'wp-hazards', 'wp-hazard-pins', 'wp-places']) m.addSource(id, { type: 'geojson', data: empty() });
+        for (const id of ['wp-cov', 'wp-edges', 'wp-buffers', 'wp-routes', 'wp-done', 'wp-curbs', 'wp-acc', 'wp-snap', 'wp-hazards', 'wp-hazard-pins', 'wp-places', 'wp-survey']) m.addSource(id, { type: 'geojson', data: empty() });
         const sevColor = ['match', ['get', 'sev'], 3, SEV_COL[3], 2, SEV_COL[2], SEV_COL[1]] as unknown as string;
         m.addLayer({ id: 'wp-cov', type: 'fill', source: 'wp-cov', paint: { 'fill-color': COL.navy, 'fill-opacity': 0.14 } }, before);
         m.addLayer({ id: 'wp-edges-case', type: 'line', source: 'wp-edges', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 3, 18, 9] } }, before);
         m.addLayer({ id: 'wp-edges', type: 'line', source: 'wp-edges', filter: ['==', ['get', 'known'], true], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1.6, 18, 5.5] } }, before);
         m.addLayer({ id: 'wp-edges-unk', type: 'line', source: 'wp-edges', filter: ['==', ['get', 'known'], false], paint: { 'line-color': COL.unknown, 'line-dasharray': [1.4, 1.2], 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1.4, 18, 4] } }, before);
         m.addLayer({ id: 'wp-edges-hit', type: 'line', source: 'wp-edges', paint: { 'line-color': '#000', 'line-opacity': 0, 'line-width': 18 } });
+        /* surveyed pathway information: a thin line with a purple edge, coloured by its BP 344 result */
+        m.addLayer({ id: 'wp-survey-case', type: 'line', source: 'wp-survey', filter: ['all', ['==', ['geometry-type'], 'LineString'], ['!', ['get', 'empty']]], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#9444DC', 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 4, 18, 12] } }, before);
+        m.addLayer({ id: 'wp-survey-todo', type: 'line', source: 'wp-survey', filter: ['all', ['==', ['geometry-type'], 'LineString'], ['get', 'empty']], paint: { 'line-color': '#9444DC', 'line-dasharray': [1, 2], 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 0.8, 18, 2] } }, before);
+        m.addLayer({ id: 'wp-survey', type: 'line', source: 'wp-survey', filter: ['all', ['==', ['geometry-type'], 'LineString'], ['!', ['get', 'empty']]], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 2, 18, 7] } }, before);
+        m.addLayer({ id: 'wp-survey-pts', type: 'circle', source: 'wp-survey', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 7, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#9444DC', 'circle-stroke-width': 3 } });
         m.addLayer({ id: 'wp-buffers', type: 'fill', source: 'wp-buffers', paint: { 'fill-color': COL.bad, 'fill-opacity': 0.1, 'fill-outline-color': COL.bad } });
         /* extended hazards: blocked stretches (lines) and areas (polygons), drawn in real map units */
         m.addLayer({ id: 'wp-hz-area', type: 'fill', source: 'wp-hazards', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': sevColor, 'fill-opacity': ['case', ['get', 'on'], 0.5, 0.32] } });
@@ -149,7 +159,7 @@ export default function MapView(p: Props) {
         ready.current = true;
         syncAll();
       });
-      const HIT = ['wp-hz-pins', 'wp-places', 'wp-hz-line', 'wp-hz-area', 'wp-curbs', 'wp-edges-hit'];
+      const HIT = ['wp-hz-pins', 'wp-places', 'wp-survey-pts', 'wp-hz-line', 'wp-hz-area', 'wp-curbs', 'wp-survey', 'wp-edges-hit', 'wp-survey-todo'];
       m.on('click', (ev) => {
         const P = props.current;
         if (P.onMapClick) { P.onMapClick([ev.lngLat.lng, ev.lngLat.lat]); return; }
@@ -158,7 +168,7 @@ export default function MapView(p: Props) {
         const f = fs[0];
         if (!f) return P.onSelect(null);
         const id = String(f.properties.id), L = f.layer.id;
-        P.onSelect(L.startsWith('wp-hz') ? { type: 'hazard', id } : L === 'wp-places' ? { type: 'place', id } : L === 'wp-curbs' ? { type: 'node', id } : { type: 'edge', id });
+        P.onSelect(L.startsWith('wp-hz') ? { type: 'hazard', id } : L === 'wp-places' ? { type: 'place', id } : L.startsWith('wp-survey') ? { type: 'pathway', id } : L === 'wp-curbs' ? { type: 'node', id } : { type: 'edge', id });
       });
       for (const l of HIT) {
         m.on('mouseenter', l, () => { m.getCanvas().style.cursor = 'pointer'; });
@@ -194,6 +204,11 @@ export default function MapView(p: Props) {
     setData('wp-buffers', { type: 'FeatureCollection', features: P.hazards.map((h) => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circle(anchor(h), RULES.hazardBuffer, 32)] } })) });
     setData('wp-places', { type: 'FeatureCollection', features: (P.layers.places ? P.places : []).map((pl) => ({ type: 'Feature', properties: { id: pl.id, cat: pl.cat, on: pl.id === selPl }, geometry: { type: 'Point', coordinates: pl.ll } })) });
   }
+  function syncSurvey() {
+    const P = props.current, list = P.layers.survey ? P.survey : [];
+    setData('wp-survey', { type: 'FeatureCollection', features: list.map((s) => ({ type: 'Feature', properties: { id: s.id, color: SURVEY_COL[s.status], empty: s.empty },
+      geometry: s.line.length > 1 ? { type: 'LineString', coordinates: s.line } : { type: 'Point', coordinates: s.line[0] } })) });
+  }
   function syncRoutes() {
     const P = props.current, R = P.routes[P.sel];
     setData('wp-routes', { type: 'FeatureCollection', features: P.routes.map((r, i) => ({ type: 'Feature', properties: { i, sel: i === P.sel }, geometry: { type: 'LineString', coordinates: r.coords } })) });
@@ -219,10 +234,11 @@ export default function MapView(p: Props) {
       destM.current.setLngLat(P.dest.ll);
     } else if (destM.current) { destM.current.remove(); destM.current = null; }
   }
-  function syncAll() { if (!ready.current) return; syncNetwork(); syncFeatures(); syncRoutes(); syncYou(); }
+  function syncAll() { if (!ready.current) return; syncNetwork(); syncFeatures(); syncSurvey(); syncRoutes(); syncYou(); }
 
   useEffect(() => { if (ready.current) syncNetwork(); }, [p.engine, p.hazardRev, p.layers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ready.current) syncFeatures(); }, [p.engine, p.hazardRev, p.layers, p.hazards, p.places, p.selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ready.current) syncSurvey(); }, [p.survey, p.layers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ready.current) syncRoutes(); }, [p.routes, p.sel, p.doneS]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ready.current) syncYou(); }, [p.you, p.youDraggable, p.youAccuracy, p.youKind, p.snapped, p.dest]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { mapRef.current?.setPadding({ top: p.padding.top, bottom: p.padding.bottom, left: p.padding.left ?? 0, right: 0 }); }, [p.padding.top, p.padding.bottom, p.padding.left]);

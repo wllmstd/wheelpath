@@ -9,6 +9,11 @@ import type { Hazard, HazardType, LngLat, Network, Place, Plan, Prefs, Report, R
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { useSession, type Session } from '@/hooks/useSession';
 import { compressPhoto } from '@/lib/client/photo';
+import { STATUS_SHORT, STATUS_TAG, assess } from '@/lib/bp344/assess';
+import { applyPathways, recordsAlong } from '@/lib/bp344/overlay';
+import { FIELDS } from '@/lib/bp344/fields';
+import { PATHWAY_TYPES, type PathwayRecord } from '@/lib/bp344/types';
+import AssessmentView from './AssessmentView';
 import { STATUS_LABEL, agoText, toHazard, type PublicReport } from '@/lib/reports';
 import { ANSWER_LABEL, ITEMS, VERDICT_LABEL, VERDICT_SHORT, VERDICT_TAG, buildingFor, checkedCount, verdict, type BuildingInfo, type BuildingRecord } from '@/lib/buildings';
 import type { Feature, Layers, MapHandle } from './MapView';
@@ -23,7 +28,7 @@ type Mode = 'demo' | 'gps';
 interface NavRun { kind: Mode; t: number; s: number; playing: boolean; speed: number; off: LngLat | null; offCount: number; reroutes: number }
 
 const DEFAULT_PREFS: Prefs = { stairs: true, steep: true, ramps: true, shortest: false };
-const DEFAULT_LAYERS: Layers = { access: true, hazards: true, curbs: false, places: true, coverage: false, buffers: false };
+const DEFAULT_LAYERS: Layers = { access: true, hazards: true, curbs: false, places: true, coverage: false, buffers: false, survey: true };
 const LS = 'wheelpath:v3';
 const OFF_ROUTE_M = 30, SNAP_SHOW_M = 60;
 function load<T extends object>(k: string, d: T): T { try { const v = localStorage.getItem(LS + ':' + k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } }
@@ -52,7 +57,20 @@ export default function WheelPathApp({ session }: { session: Session }) {
 }
 
 function App({ net, initialSession }: { net: Network; initialSession: Session }) {
-  const engine = useMemo(() => new Engine(net), [net]);
+  /* surveyed pathway information saved by admins; fully measured stretches replace the sample values */
+  const [pathways, setPathways] = useState<PathwayRecord[]>([]);
+  const pathSig = useRef('');
+  const refreshPathways = useCallback(() => {
+    fetch('/api/pathways', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+      if (!j) return;
+      const sig = JSON.stringify(j.pathways);
+      if (sig !== pathSig.current) { pathSig.current = sig; setPathways(j.pathways); }
+    }).catch(() => null);
+  }, []);
+  useEffect(() => { refreshPathways(); const t = window.setInterval(refreshPathways, 120_000); return () => window.clearInterval(t); }, [refreshPathways]);
+  const assessed = useMemo(() => pathways.map((p) => ({ p, a: assess(p.type, p.data) })), [pathways]);
+  const surveyShapes = useMemo(() => assessed.map(({ p, a }) => ({ id: p.id, line: p.line, status: a.status, empty: a.checked === 0 })), [assessed]);
+  const engine = useMemo(() => new Engine(applyPathways(net, pathways)), [net, pathways]);
   useEffect(() => { (window as unknown as { wheelpath: unknown }).wheelpath = { engine, net }; }, [engine, net]);
 
   /* ---------- state ---------- */
@@ -432,8 +450,23 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
     );
   }
 
+  function pathwayCard(id: string): ReactNode {
+    const x = assessed.find((y) => y.p.id === id); if (!x) return null;
+    const { p: pw, a } = x, rec = Object.entries(pw.data);
+    return (
+      <div className="card" role="dialog" aria-label={pw.name}>
+        <div className="row"><div className="grow"><h2>{pw.name}</h2><p className="meta">{PATHWAY_TYPES[pw.type].label}{pw.surveyed_on ? ` · surveyed ${pw.surveyed_on}` : ''}</p></div>{closeBtn}</div>
+        <AssessmentView key={pw.id} a={a} />
+        {rec.length > 0 && <dl className="kv">{rec.map(([k, v]) => { const f = FIELDS.find((y) => y.key === k); return f ? <Fragment key={k}><dt>{f.label}</dt><dd>{f.options ? f.options.find(([o]) => o === v)?.[1] : `${v}${f.unit ? ' ' + f.unit : ''}`}</dd></Fragment> : null; })}</dl>}
+        {pw.notes && <p className="small">{pw.notes}</p>}
+        <button className="btn line" onClick={() => openReport(pw.line[Math.floor(pw.line.length / 2)])}>Report a problem here</button>
+      </div>
+    );
+  }
+
   function featureCard(): ReactNode {
     if (!selected) return null;
+    if (selected.type === 'pathway') return pathwayCard(selected.id);
     if (selected.type === 'place') { const pl = net.places.find((x) => x.id === selected.id); return pl ? placeCard(pl) : null; }
     if (selected.type === 'hazard') { const h = hazardById(selected.id); return h ? hazardCard(h) : null; }
     if (selected.type === 'edge') {
@@ -442,8 +475,9 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
       return (
         <div className="card" role="dialog" aria-label="Path details">
           <div className="row"><div className="grow"><h2>{e.name}</h2><p className="meta">{ev.known ? <><Stars value={ev.avg} size={14} /> {fmt.n1(ev.avg)}</> : 'No accessibility data'}</p></div>{closeBtn}</div>
-          {ev.known ? <p className="small">Width {e.width!.toFixed(2)} m · Slope {Math.abs(e.slope!).toFixed(1)} % · {SURF_LABEL[e.surface!]} surface{ev.hz.length ? ` · ${ev.hz.length} reported problem${ev.hz.length > 1 ? 's' : ''}` : ''}. Sample values.</p>
+          {ev.known ? <p className="small">Width {e.width!.toFixed(2)} m · Slope {Math.abs(e.slope!).toFixed(1)} % · {SURF_LABEL[e.surface!]} surface{ev.hz.length ? ` · ${ev.hz.length} reported problem${ev.hz.length > 1 ? 's' : ''}` : ''}. {e.source === 'survey' ? 'Surveyed values.' : 'Sample values.'}</p>
             : <p className="small">This part has no data, so it is never counted as accessible.</p>}
+          {layers.survey && recordsAlong(net, pathways, e).slice(0, 1).map((pw) => <button key={pw.id} className="linkbtn" onClick={() => setSelected({ type: 'pathway', id: pw.id })}>BP 344 check for this pathway</button>)}
           <button className="btn line" onClick={() => openReport(engine.edgeAt(e, 0.5))}>Report a problem here</button>
         </div>
       );
@@ -542,6 +576,13 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
             <span className={'dot ' + (b.kind === 'critical' ? 'c-not' : 'c-partial')} /><span className="grow"><b>{b.label}</b><small>{b.where} · after {fmt.dist(b.s)}</small></span></button></li>))}</ul>
           : <p>Nothing reported on this route.</p>}
         {noData > 0 && <p className="small">{noData}% of this route has no data.</p>}
+        {(() => {
+          /* measured records only; a line counts when the route runs along it, not just across its end */
+          const on = assessed.filter(({ p: pw, a }) => a.checked > 0 && (pw.line.length > 1 ? pw.line.slice(1).map((b, i): LngLat => [(pw.line[i][0] + b[0]) / 2, (pw.line[i][1] + b[1]) / 2]) : pw.line).some((pt) => engine.project(R, pt).d <= 8));
+          return on.length > 0 && <><h3>Pathway records on this route</h3><ul className="ways">{on.map(({ p: pw, a }) => (
+            <li key={pw.id}><button onClick={() => { setRouteDetails(false); setSelected({ type: 'pathway', id: pw.id }); setScreen('home'); setTimeout(() => mapH.current?.flyTo(pw.line[0], 18), 80); }}>
+              <span className={'tag t-' + STATUS_TAG[a.status]}><i />{STATUS_SHORT[a.status]}</span><span className="grow"><b>{pw.name}</b><small>{PATHWAY_TYPES[pw.type].label}</small></span></button></li>))}</ul></>;
+        })()}
         {R.ratings && <div className="ratings">
           {([['Hazards', R.ratings.hazards], ['Ramps and slopes', R.ratings.ramp], ['Sidewalk width', R.ratings.width], ['Surface', R.ratings.surface]] as const).map(([k, v]) => (
             <div key={k} className="rat"><div className="row"><span className="grow">{k}</span><b>{fmt.n1(v)}</b></div><div className="bar"><i style={{ width: (v / 5) * 100 + '%' }} /></div></div>))}
@@ -550,7 +591,7 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
           <dl className="eta-rows">{etaRows(R).map(([k, v, extra]) => <Fragment key={k}><dt>{k}</dt><dd>{fmtT(v, extra)}</dd></Fragment>)}</dl>
           <p className="small">About {fmt.mins(R.walkTime)} at a usual walking pace. The estimate starts from {ETA.baseSpeed} m/s ({(ETA.baseSpeed * 3.6).toFixed(2)} km/h), a typical wheelchair speed when the wheelchair type is not known, and adds time for slopes, surfaces, crossings and reported problems.</p></div>
         {dest && (() => { const b = buildingFor(dest, buildings); return <div className="bld-wrap"><h3>At {dest.name}</h3>{buildingBox(b)}</div>; })()}
-        <p className="small">Accessibility data here is simulated for this prototype. Always check conditions on site.</p>
+        <p className="small">{R.segs.some((s) => s.e.source === 'survey') ? 'Surveyed stretches use measured values; the rest is sample data.' : 'Accessibility data here is simulated for this prototype.'} Always check conditions on site.</p>
       </div>
     );
   }
@@ -676,15 +717,16 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
       <h2 className="sec">Location</h2>
       <div className="group">{t(mode === 'gps', (v) => (v ? startGps() : useDemo()), 'Use my real location', 'Your location stays on this device.')}<p className="small status">{locNote}</p></div>
       <h2 className="sec">Map</h2>
-      <div className="group">{t(layers.hazards, ly('hazards'), 'Show problems')}{t(layers.places, ly('places'), 'Show places')}{t(layers.access, ly('access'), 'Colour paths by accessibility')}{t(layers.curbs, ly('curbs'), 'Show curb ramps')}</div>
+      <div className="group">{t(layers.hazards, ly('hazards'), 'Show problems')}{t(layers.places, ly('places'), 'Show places')}{t(layers.access, ly('access'), 'Colour paths by accessibility')}{t(layers.curbs, ly('curbs'), 'Show curb ramps')}{t(layers.survey, ly('survey'), 'Show pathway records', 'BP 344 results in purple edges; dotted means not yet surveyed')}</div>
       <div className="legend"><span><i style={{ background: '#2E9E63' }} />Good</span><span><i style={{ background: '#F2A900' }} />Fair</span><span><i style={{ background: '#E0312F' }} />Difficult or blocked</span><span><i className="dash" />No data</span></div>
       <button className="btn line" onClick={() => go('about')}>About this app</button>
       {tabbar()}</div>);
   } else if (screen === 'about') {
     page = (<div className="page prose"><div className="pagehead row gap">{back(() => go('home'))}<h1 className="grow h-sm">About WheelPath</h1></div>
       <p>WheelPath helps wheelchair users find the most accessible route. It checks each path for width, slope, surface, curb ramps and reported problems.</p>
-      <h2>Please note</h2><p>This is a research prototype. The streets and places are real (OpenStreetMap). The accessibility information is <b>sample data</b>, not a field survey, so always check conditions on site. Paths with no data are never called accessible.</p>
+      <h2>Please note</h2><p>This is a research prototype. The streets and places are real (OpenStreetMap). Unless a stretch is marked as surveyed, its accessibility information is <b>sample data</b>, not a field survey, so always check conditions on site. Paths with no data are never called accessible.</p>
       <h2>Travel time</h2><p>Times are for a wheelchair, not walking. They start from {ETA.baseSpeed} m/s ({(ETA.baseSpeed * 3.6).toFixed(2)} km/h), a typical speed when the wheelchair type is not known, and add time for uphill slopes, rough surfaces, narrow paths, street crossings and reported problems. These adjustments are prototype values that the team will calibrate.</p>
+      <h2>Pathway checks</h2><p>Where a path has been surveyed, WheelPath checks the measurements against the 2024 Revised IRR of BP 344 and shows what is met, what is not, and what is still unknown. Paths without measurements show <b>Insufficient data</b>. The result is an automated guide, not an official certification.</p>
       <h2>Buildings</h2><p>Places can also have a building checklist: step-free entrance, path to the door, door width, ramp, elevator, accessible toilet, parking and a low counter. A building is <b>not accessible</b> if a wheelchair user cannot get in. A few places show <b>sample</b> answers until they are surveyed.</p>
       <h2>Route ratings</h2><ul className="plain"><li><b>Accessible</b>: no barriers found in the data.</li><li><b>Partially accessible</b>: some difficult parts, or parts with no data.</li><li><b>Not accessible</b>: a barrier that may block a wheelchair, such as stairs, a missing curb ramp, a very narrow or steep path, or a blocking problem.</li><li><b>Not enough data</b>: most of the route has no data.</li></ul>
       <p className="small">Area: {net.covRadius} m around {net.areaName}. Map data © OpenStreetMap contributors. Thresholds are prototype defaults to be confirmed against the NCDA 2024 Revised IRR checklist (BP 344).</p></div>);
@@ -696,7 +738,7 @@ function App({ net, initialSession }: { net: Network; initialSession: Session })
       <MapView engine={engine} hazardRev={hazardRev} hazards={hazards} places={net.places} layers={layers}
         you={shownPos} youKind={mode} youAccuracy={mode === 'gps' && gpsLL ? acc : null} snapped={snapped?.ll ?? null}
         youDraggable={mode === 'demo' && !(screen === 'nav' && nav?.off)} onYouDrag={onYouDrag} dest={dest ? { name: dest.name, ll: dest.ll } : null} routes={screen === 'route' ? (plan?.routes ?? []).filter((_, i) => showAlts || i === sel) : screen === 'nav' && R ? [R] : []}
-        sel={screen === 'route' && !showAlts ? 0 : screen === 'nav' ? 0 : sel} doneS={screen === 'nav' ? navS : null} selected={selected} onSelect={select}
+        sel={screen === 'route' && !showAlts ? 0 : screen === 'nav' ? 0 : sel} doneS={screen === 'nav' ? navS : null} selected={selected} survey={surveyShapes} onSelect={select}
         onMapClick={pickMode ? (ll) => { setForm((f) => ({ ...f, ll })); setPickMode(false); } : undefined}
         onUserMove={() => setFollowing(false)} onBearing={setBearing}
         padding={wide ? { top: 0, bottom: 0, left: isMapScreen ? 460 : 0 } : { top: isMapScreen ? topPad : 0, bottom: isMapScreen ? padBottom : 0 }} handle={mapH} />
